@@ -20,11 +20,11 @@ def _chunk_offsets(text: str, chunks: list[str]) -> list[tuple[int, int]]:
         cursor = end
     return offsets
 
-def ingest_pdf(pdf_path: Path):
+def ingest_pdf(pdf_path: Path, chunk_size=1000, chunk_overlap=150):
     logger.info("ingest_pdf_start", extra={"path": pdf_path.as_posix()})
     loader = PyPDFLoader(pdf_path)
     page_docs = loader.load()
-    splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=150)
+    splitter = RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
 
     def normalize(page: str):
         page = re.sub(r"\s+", " ", page)
@@ -69,9 +69,9 @@ def ingest_pdf(pdf_path: Path):
     )
     return out
 
-def ingest_markdown(md_path: Path):
+def ingest_markdown(md_path: Path, chunk_size=1000, chunk_overlap=150):
     logger.info("ingest_markdown_start", extra={"path": md_path.as_posix()})
-    splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=150)
+    splitter = RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
 
     def normalize(text: str):
         text = re.sub(r"\s+", " ", text)
@@ -108,7 +108,7 @@ def ingest_markdown(md_path: Path):
     )
     return out
 
-def route_ingestion(file_path: Path):
+def route_ingestion(file_path: Path, chunks=1000, overlap=150):
     if not file_path.is_file():
         return []
 
@@ -116,9 +116,9 @@ def route_ingestion(file_path: Path):
 
     match suffix:
         case ".pdf":
-            return ingest_pdf(file_path)
+            return ingest_pdf(file_path, chunks, overlap)
         case ".md" | ".markdown":
-            return ingest_markdown(file_path)
+            return ingest_markdown(file_path, chunks, overlap)
         case _:
             logger.info(
                 "ingest_skipped",
@@ -126,14 +126,14 @@ def route_ingestion(file_path: Path):
             )
             return []
 
-def ingest_path(path: Path):
+def ingest_path(path: Path, chunks=1000, overlap=150):
     if not path.exists():
         raise FileNotFoundError(f"Path doesn't exist {path.as_posix()}")
     
     logger.info("ingest_path_start", extra={"path": path.as_posix()})
     docs = []
     for file_path in path.rglob("*"):
-        docs.extend(route_ingestion(file_path))
+        docs.extend(route_ingestion(file_path, chunks, overlap))
     logger.info(
         "ingest_path_done",
         extra={"path": path.as_posix(), "documents": len(docs)},

@@ -35,12 +35,10 @@
         ]
       },
       {
-        "position": [
-          18,
-          22,
-          6,
-          8
-        ]
+        "position": null
+      },
+      {
+        "position": null
       },
       {
         "position": [
@@ -52,8 +50,8 @@
       },
       {
         "position": [
-          1,
-          12,
+          3,
+          14,
           2,
           2
         ],
@@ -62,7 +60,7 @@
       {
         "position": [
           1,
-          14,
+          16,
           17,
           32
         ]
@@ -71,22 +69,10 @@
         "position": [
           1,
           4,
-          15,
-          8
+          17,
+          9
         ],
         "side": "right"
-      },
-      {
-        "position": null
-      },
-      {
-        "position": null
-      },
-      {
-        "position": null
-      },
-      {
-        "position": null
       },
       {
         "position": null

@@ -24,7 +24,7 @@ def _():
         header = module.header
     from ragops import load_env, logger
     from ragops.contracts import EvalGen
-    from ragops.core.bench.main import generate_eval_items, score_eval_items
+    from ragops.core.bench.main import generate_eval_items, run_ragas_benchmark, score_eval_items
     from ragops.core.index import build_index, load_index
     from ragops.core.ingest import ingest_path
     from langchain_openai import ChatOpenAI
@@ -51,6 +51,7 @@ def _():
         mo,
         nav,
         pl,
+        run_ragas_benchmark,
         score_eval_items,
     )
 
@@ -61,17 +62,21 @@ def _(mo):
     index_state = mo.state(None)
     eval_items_state = mo.state(None)
     eval_results_state = mo.state(None)
-    refresh_state = mo.state(0)
-    n_input = mo.ui.number(value=10, step=1, label="evals (n)")
-    k_input = mo.ui.number(value=10, step=1, label="top-k (k)")
+    ragas_state = mo.state(None)
+    n_input = mo.ui.text(value="10")
+    k_input = mo.ui.text(value="10")
+    chunk_size_ip = mo.ui.text(value="1000")
+    chunk_overlap_ip = mo.ui.text(value="150")
     return (
+        chunk_overlap_ip,
+        chunk_size_ip,
         docs_state,
         eval_items_state,
         eval_results_state,
         index_state,
         k_input,
         n_input,
-        refresh_state,
+        ragas_state,
     )
 
 
@@ -80,6 +85,8 @@ def _(
     ChatOpenAI,
     EvalGen,
     build_index,
+    chunk_overlap_ip,
+    chunk_size_ip,
     data_dir,
     docs_state,
     eval_dir,
@@ -95,19 +102,26 @@ def _(
     logger,
     mo,
     n_input,
-    refresh_state,
+    ragas_state,
+    run_ragas_benchmark,
     score_eval_items,
 ):
     def ingest_workflow(_):
         logger.info("ui_ingest_start", extra={"path": data_dir.as_posix()})
-        docs = ingest_path(data_dir)
+        chunk_size = int(chunk_size_ip.value)
+        chunk_overlap = int(chunk_overlap_ip.value)
+        docs = ingest_path(data_dir, chunks=chunk_size, overlap=chunk_overlap)
         build_index(docs, index_dir)
         docs_state[1](docs)
         index_state[1](None)
-        refresh_state[1](refresh_state[0]() + 1)
         logger.info(
             "ui_ingest_done",
-            extra={"documents": len(docs), "index_dir": index_dir.as_posix()},
+            extra={
+                "documents": len(docs),
+                "index_dir": index_dir.as_posix(),
+                "chunk_size": chunk_size,
+                "chunk overlap": chunk_overlap,
+            }
         )
 
     def generate_eval_workflow(_):
@@ -124,7 +138,6 @@ def _(
         eval_items = generate_eval_items(docs, llm_generate, n=int(n_input.value))
         index_state[1](index)
         eval_items_state[1](eval_items)
-        refresh_state[1](refresh_state[0]() + 1)
         logger.info("ui_eval_items_done", extra={"items": len(eval_items)})
 
     def score_workflow(_):
@@ -138,8 +151,21 @@ def _(
         logger.info("ui_score_start", extra={"k": int(k_input.value)})
         eval_results = score_eval_items(index, eval_items, k=int(k_input.value))
         eval_results_state[1](eval_results)
-        refresh_state[1](refresh_state[0]() + 1)
         logger.info("ui_score_done", extra={"results": len(eval_results)})
+
+    def ragas_workflow(_):
+        eval_results = eval_results_state[0]() or []
+        if not eval_results:
+            return
+        logger.info("ui_ragas_start", extra={"items": len(eval_results)})
+        try:
+            ragas = run_ragas_benchmark(eval_results, max_contexts=int(k_input.value))
+        except ImportError as exc:
+            ragas_state[1]({"error": str(exc)})
+            logger.info("ui_ragas_missing", extra={"error": str(exc)})
+            return
+        ragas_state[1](ragas)
+        logger.info("ui_ragas_done", extra={"metrics": ragas.metrics})
 
     def dump_eval_workflow(_):
         eval_items = eval_items_state[0]() or []
@@ -152,7 +178,6 @@ def _(
         with out_path.open("w", encoding="utf-8") as f:
             for item in eval_items:
                 f.write(item.model_dump_json() + "\n")
-        refresh_state[1](refresh_state[0]() + 1)
         logger.info("ui_eval_dumped", extra={"path": out_path.as_posix(), "items": len(eval_items)})
 
     ingest_button = mo.ui.button(
@@ -170,6 +195,11 @@ def _(
         kind="warn",
         on_click=score_workflow,
     )
+    ragas_button = mo.ui.button(
+        label=f"{mo.icon('lucide:chart-area')} Ragas",
+        kind="info",
+        on_click=ragas_workflow,
+    )
 
     dump_eval_button = mo.ui.button(
         label=f"{mo.icon('lucide:save')} Export",
@@ -178,13 +208,14 @@ def _(
     )
 
     show_button = mo.ui.run_button(
-        label=f"{mo.icon('lucide:table')} show",
+        label=f"{mo.icon('lucide:table')} build",
         kind="success",
     )
     return (
         dump_eval_button,
         eval_button,
         ingest_button,
+        ragas_button,
         score_button,
         show_button,
     )
@@ -208,9 +239,31 @@ def _(nav):
 
 
 @app.cell
+def _(chunk_overlap_ip, chunk_size_ip, mo):
+    chunk_settings=mo.md(r"""
+    **chunks & overlaps**   
+
+    chunks → {chunks}   
+    overlap → {overlaps}
+    """).batch(
+        chunks=chunk_size_ip,
+        overlaps=chunk_overlap_ip
+    )
+    return (chunk_settings,)
+
+
+@app.cell
 def _(k_input, mo, n_input):
-    mo.vstack([n_input, k_input], justify="start")
-    return
+    eval_settings = mo.md(r"""
+    **retrievals & #evaluations**
+
+    \#evals → {n}  
+    top@k → {k}
+    """).batch(
+        n=n_input,
+        k=k_input,
+    )
+    return (eval_settings,)
 
 
 @app.cell
@@ -229,12 +282,16 @@ def _(show_button):
 
 
 @app.cell
-def _(cs, eval_results_state, mo, pl, show_button):
+def _(cs, eval_results_state, mo, pl, ragas_state, show_button):
     evals_df = pl.DataFrame()
     retrievals_df = pl.DataFrame()
+    ragas_summary_df = pl.DataFrame()
+    ragas_scores_df = pl.DataFrame()
+    ragas_error = None
 
     if show_button.value:
         results = eval_results_state[0]() or []
+        ragas = ragas_state[0]() or None
 
         if results:
             evals_df = (
@@ -245,29 +302,65 @@ def _(cs, eval_results_state, mo, pl, show_button):
 
             retrievals_df = (
                 evals_df
-                  .select(["id", "retrievals"])
+                  .select(["id", "retrievals", "chunk_uid"])
                   .explode("retrievals")
                   .unnest("retrievals")
                   .unnest("scores")
                   .with_columns(cs.float().round(2))
+                .drop(["doc"])
             )
 
+            evals_df = evals_df.drop(["retrievals", "quote", "source" ])
+
+        if ragas:
+            if isinstance(ragas, dict) and ragas.get("error"):
+                ragas_error = ragas["error"]
+            else:
+                ragas_summary_df = pl.from_dicts([ragas.metrics]) if ragas.metrics else pl.DataFrame()
+                if ragas.samples:
+                    ragas_rows = []
+                    for sample in ragas.samples:
+                        row = {
+                            "question": sample.sample.question,
+                            "source": sample.sample.source,
+                            "chunk_uid": sample.sample.chunk_uid,
+                        }
+                        row.update(sample.metrics)
+                        ragas_rows.append(row)
+                    ragas_scores_df = pl.from_dicts(ragas_rows)
+
     # render
-    mo.md("### no evaluations yet 🧐").center() if not show_button.value else mo.vstack([
-                mo.md("### Evaluations").center(),
-                mo.ui.table(evals_df),
-                mo.md("### RAG Retrievals").center(),
-                mo.ui.table(retrievals_df),
+    mo.md("### no evaluations yet 🧐").center() if not show_button.value else mo.carousel([
+                mo.vstack([
+                    mo.md("### Evaluations").center(),
+                    mo.ui.table(evals_df),
+                ]),
+                mo.vstack([
+                    mo.md("### RAG Retrievals").center(),
+                    mo.ui.table(retrievals_df),
+                ]),
+                mo.vstack([
+                    mo.md("### Ragas Summary").center(),
+                    mo.ui.table(ragas_summary_df),
+                ]),
+                mo.vstack([
+                    mo.md("### Ragas Samples").center(),
+                    mo.ui.table(ragas_scores_df),
+                    mo.md(f"Ragas error: {ragas_error}") if ragas_error else mo.md(""),
+                ])
             ])
     return
 
 
 @app.cell
 def _(
+    chunk_settings,
     dump_eval_button,
     eval_button,
+    eval_settings,
     ingest_button,
     mo,
+    ragas_button,
     score_button,
     show_button,
 ):
@@ -285,6 +378,15 @@ def _(
       font-family: 'Fira Code', monospace;
       font-size: 13px;
     ">
+      <!-- 0 -->
+      <div style="display:flex; flex-direction:column; align-items:center; gap:6px; border: 2px dashed black; padding: 6px; border-radius: 10px;">
+        <div>{chunk_settings}</div>
+      </div>
+
+      <!-- Arrow -->
+      <div style="display:flex; align-items:center;">
+        <span style="font-size: 20px;">→</span>
+      </div>
 
       <!-- 1 -->
       <div style="display:flex; flex-direction:column; align-items:center; gap:6px;">
@@ -302,9 +404,12 @@ def _(
         flex-direction: column;
         align-items: center;
         font-family: 'Fira Code', monospace;
+        border: 2px dashed black;
+        padding: 6px;
+        border-radius: 10px;
       ">
         <div style="font-weight: 600; color: #333;">
-          (Pick #evals &amp; top-k)
+          <div>{eval_settings}</div>
         </div>
       </div>
 
@@ -346,6 +451,16 @@ def _(
         <span style="font-size: 20px;">→</span>
       </div>
 
+      <!-- 3.5 -->
+      <div style="display:flex; flex-direction:column; align-items:center; gap:6px;">
+        <div>{ragas_button}</div>
+      </div>
+
+      <!-- Arrow -->
+      <div style="display:flex; align-items:center;">
+        <span style="font-size: 20px;">→</span>
+      </div>
+
       <!-- 4 -->
       <div style="display:flex; flex-direction:column; align-items:center; gap:6px;">
         <div>{dump_eval_button}</div>
@@ -353,43 +468,15 @@ def _(
 
     </div>
     """).batch(
+        chunk_settings=chunk_settings,
         ingest_button=ingest_button,
+        eval_settings=eval_settings,
         eval_button=eval_button,
         score_button=score_button,
+        ragas_button=ragas_button,
         dump_eval_button=dump_eval_button,
         show_button=show_button
     )
-    return
-
-
-@app.cell
-def _(eval_results_state):
-    eval_results_state[0]()
-    return
-
-
-@app.cell
-def _(eval_results_state):
-    eval_results_state
-    return
-
-
-@app.cell
-def _(mo):
-    trigger_btn = mo.ui.run_button(label="Run")
-    trigger_btn
-    return (trigger_btn,)
-
-
-@app.cell
-def _(mo, trigger_btn):
-    mo.vstack([
-        mo.md("1"),
-        mo.md("1"),
-        mo.md("1"),
-        mo.md("1"),
-        mo.md("1"),
-    ]) if not trigger_btn.value else mo.md("oops")
     return
 
 

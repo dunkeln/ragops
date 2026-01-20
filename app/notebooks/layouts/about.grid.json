@@ -1,0 +1,43 @@
+{
+  "type": "grid",
+  "data": {
+    "columns": 24,
+    "rowHeight": 20,
+    "maxWidth": 1400,
+    "bordered": true,
+    "cells": [
+      {
+        "position": null
+      },
+      {
+        "position": [
+          0,
+          0,
+          24,
+          4
+        ],
+        "scrollable": true
+      },
+      {
+        "position": [
+          0,
+          4,
+          2,
+          49
+        ]
+      },
+      {
+        "position": [
+          3,
+          4,
+          19,
+          49
+        ],
+        "scrollable": true
+      },
+      {
+        "position": null
+      }
+    ]
+  }
+}

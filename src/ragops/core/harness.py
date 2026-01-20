@@ -6,7 +6,11 @@ from langchain_openai import ChatOpenAI
 
 from ragops import ROOT, load_env, logger
 from ragops.contracts import EvalGen, HarnessResult
-from ragops.core.bench.main import generate_eval_items, score_eval_items
+from ragops.core.bench.main import (
+    generate_eval_items,
+    run_ragas_benchmark,
+    score_eval_items,
+)
 from ragops.core.index import build_index, load_index
 from ragops.core.ingest import ingest_path
 
@@ -17,6 +21,7 @@ def run_harness(
     n: int = 10,
     k: int = 10,
     rebuild_index: bool = True,
+    run_ragas: bool = False,
 ) -> HarnessResult:
     load_env()
     sample_path = sample_path or Path(ROOT / "src/ragops/core/sample")
@@ -45,9 +50,17 @@ def run_harness(
     total = len(eval_results)
     hit_at_k = hits / total if total else 0.0
 
+    ragas = None
+    if run_ragas:
+        try:
+            ragas = run_ragas_benchmark(eval_results, max_contexts=k)
+        except ImportError as exc:
+            logger.info("harness_ragas_missing", extra={"error": str(exc)})
+
     result = HarnessResult(
         eval_items=eval_items,
         eval_results=eval_results,
+        ragas=ragas,
         hits=hits,
         total=total,
         hit_at_k=hit_at_k,
@@ -56,7 +69,13 @@ def run_harness(
 
     logger.info(
         "harness_done",
-        extra={"hits": hits, "total": total, "hit_at_k": hit_at_k, "mrr": mrr},
+        extra={
+            "hits": hits,
+            "total": total,
+            "hit_at_k": hit_at_k,
+            "mrr": mrr,
+            "ragas_enabled": run_ragas,
+        },
     )
     return result
 

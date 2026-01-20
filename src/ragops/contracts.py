@@ -28,7 +28,7 @@ class DocumentMetadata(BaseModel, frozen=True):
         return f"{self.source}:{self.page_num}:{self.chunk_id}"
 
 class Scores(BaseModel):
-    sim_score: float = Field(description="similiary score", default_factory=lambda: 0.0)
+    sim_score: float = Field(description="similarity score", default_factory=lambda: 0.0)
     bm25_score:  float = Field(description="recall", default_factory=lambda: 0.0)
     fusion_score: float = Field(description="weighted fusion of normalized bm25 and cosine scores", default_factory=lambda: 0.0)
     rrf_score: float = Field(description="Reciprocal Rank Fusion", default_factory=lambda: 0.0)
@@ -73,9 +73,37 @@ class EvalResult(BaseModel):
     retrievals: list[RetrievalResponse] = Field(description="retrieval results", default_factory=list)
 
 
+class RagasSample(BaseModel):
+    question: str = Field(description="evaluation question")
+    answer: str = Field(description="generated answer")
+    ground_truth: str = Field(description="ground truth answer")
+    contexts: list[str] = Field(description="retrieved contexts", default_factory=list)
+    source: str = Field(description="source document", default_factory=lambda: "N/A")
+    chunk_uid: str = Field(description="chunk identifier", default_factory=lambda: "N/A")
+
+
+class RagasScore(BaseModel):
+    sample: RagasSample
+    metrics: dict[str, float] = Field(
+        description="per-sample ragas metrics", default_factory=dict
+    )
+
+
+class RagasSummary(BaseModel):
+    metrics: dict[str, float] = Field(
+        description="aggregate ragas metrics", default_factory=dict
+    )
+    samples: list[RagasScore] = Field(
+        description="per-sample ragas metrics", default_factory=list
+    )
+
+
 class HarnessResult(BaseModel):
     eval_items: list[EvalItem]
     eval_results: list[EvalResult]
+    ragas: RagasSummary | None = Field(
+        description="ragas benchmark summary", default_factory=lambda: None
+    )
     hit_at_k: float = Field(description="hit@k", default_factory=lambda: 0.0)
     mrr: float = Field(description="mean reciprocal rank", default_factory=lambda: 0.0)
     hits: int = Field(description="number of hits", default_factory=lambda: 0)

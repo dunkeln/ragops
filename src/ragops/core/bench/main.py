@@ -8,7 +8,7 @@ from typing import Callable
 from langchain_openai import ChatOpenAI
 
 from ragops import ROOT, load_env, logger
-from ragops.contracts import EvalGen, EvalItem, EvalResult
+from ragops.contracts import EvalGen, EvalItem, EvalResult, RagasSample, RagasScore, RagasSummary
 from ragops.core.ingest import ingest_path
 from ragops.core.index import build_index, load_index
 from ragops.core.retrieve import merged_retrieve
@@ -95,6 +95,133 @@ def score_eval_items(index, items: list[EvalItem], k=10) -> list[EvalResult]:
         extra={"items": len(items), "hits": sum(1 for r in results if r.hit)},
     )
     return results
+
+
+def build_ragas_samples(
+    eval_results: list[EvalResult],
+    max_contexts: int | None = None,
+    answer_fn: Callable[[EvalItem, list[str]], str] | None = None,
+) -> list[RagasSample]:
+    samples: list[RagasSample] = []
+    for result in eval_results:
+        item = result.item
+        if isinstance(item, dict):
+            item = EvalItem(**item)
+        contexts: list[str] = []
+        for retrieval in result.retrievals:
+            doc = getattr(retrieval, "doc", None)
+            if doc is None and isinstance(retrieval, dict):
+                doc = retrieval.get("doc")
+            page_content = getattr(doc, "page_content", None)
+            if page_content is None and isinstance(doc, dict):
+                page_content = doc.get("page_content", "")
+            if page_content:
+                contexts.append(page_content)
+        if max_contexts is not None:
+            contexts = contexts[:max_contexts]
+        answer = item.quote
+        if answer_fn:
+            try:
+                answer = answer_fn(item, contexts)
+            except Exception:
+                answer = item.quote
+
+        samples.append(
+            RagasSample(
+                question=item.query,
+                answer=answer,
+                ground_truth=item.quote,
+                contexts=contexts,
+                source=item.source,
+                chunk_uid=item.chunk_uid,
+            )
+        )
+    return samples
+
+
+def run_ragas_benchmark(
+    eval_results: list[EvalResult],
+    *,
+    max_contexts: int | None = None,
+    answer_fn: Callable[[EvalItem, list[str]], str] | None = None,
+    llm=None,
+    embeddings=None,
+    metrics=None,
+) -> RagasSummary:
+    samples = build_ragas_samples(
+        eval_results, max_contexts=max_contexts, answer_fn=answer_fn
+    )
+    if not samples:
+        return RagasSummary(metrics={}, samples=[])
+
+    try:
+        from datasets import Dataset
+        from ragas import evaluate
+        from ragas.embeddings import LangchainEmbeddingsWrapper
+        from ragas.llms import LangchainLLMWrapper
+        from ragas.metrics import (
+            answer_relevancy,
+            context_precision,
+            context_recall,
+            faithfulness,
+        )
+        from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+    except Exception as exc:  # pragma: no cover - optional dependency
+        raise ImportError("ragas dependencies are not installed") from exc
+
+    if llm is None:
+        llm = ChatOpenAI(model="gpt-4o-mini", temperature=0.0)
+    if embeddings is None:
+        embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
+    if metrics is None:
+        metrics = [context_precision, context_recall, faithfulness, answer_relevancy]
+
+    payload = [
+        {
+            "question": sample.question,
+            "answer": sample.answer,
+            "ground_truth": sample.ground_truth,
+            "contexts": sample.contexts,
+        }
+        for sample in samples
+    ]
+    dataset = Dataset.from_list(payload)
+    result = evaluate(
+        dataset,
+        metrics=metrics,
+        llm=LangchainLLMWrapper(llm),
+        embeddings=LangchainEmbeddingsWrapper(embeddings),
+    )
+
+    summary: dict[str, float] = {}
+    scores: list[RagasScore] = []
+    if hasattr(result, "to_pandas"):
+        df = result.to_pandas()
+        metric_cols = [
+            col
+            for col in df.columns
+            if col not in {"question", "answer", "contexts", "ground_truth"}
+        ]
+        for col in metric_cols:
+            try:
+                summary[col] = float(df[col].mean())
+            except Exception:
+                continue
+        for idx, row in df.iterrows():
+            metrics_row = {}
+            for col in metric_cols:
+                try:
+                    metrics_row[col] = float(row[col])
+                except Exception:
+                    continue
+            scores.append(RagasScore(sample=samples[idx], metrics=metrics_row))
+    elif hasattr(result, "scores"):
+        try:
+            summary = {k: float(v) for k, v in result.scores.items()}
+        except Exception:
+            summary = {}
+
+    return RagasSummary(metrics=summary, samples=scores)
 
 
 if __name__ == "__main__":

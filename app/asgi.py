@@ -10,6 +10,7 @@ registry = {
     "/home": APP_DIR / "home.py",
     "/evals": PAGES_DIR / "eval.py",
     "/charts": PAGES_DIR / "charts.py",
+    "/about": PAGES_DIR / "about.py",
 }
 
 
